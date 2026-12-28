@@ -142,6 +142,31 @@ try:
 except:
     import json
 
+
+def _combine_bounds(corners):
+    """Combine pairs of lower and upper corners on their shared axes."""
+    lower = upper = None
+    for start, end in corners:
+        if len(start) not in (2, 3) or len(start) != len(end):
+            raise ValueError("Bounds require two or three coordinates per corner")
+        if lower is None:
+            lower, upper = list(start), list(end)
+            continue
+        # A missing elevation is not necessarily zero. Keep the shared XY bounds.
+        if len(start) < len(lower):
+            lower.pop()
+            upper.pop()
+        for axis in range(len(lower)):
+            if start[axis] < lower[axis]:
+                lower[axis] = start[axis]
+            if end[axis] > upper[axis]:
+                upper[axis] = end[axis]
+
+    if lower is None:
+        raise ValueError("Cannot calculate a bounding box without positions")
+    return tuple(lower + upper)
+
+
 class Geometry:
     """
     A geometry instance, as an object representation of GeoJSON's geometry dictinoary item,
@@ -168,7 +193,8 @@ class Geometry:
         - **coordinates** (optional):
             A sequence of coordinates formatted according to the geometry type. 
         - **bbox** (optional):
-            The bounding box of the geometry as [xmin, ymin, xmax, ymax].
+            The bounding box as [xmin, ymin, xmax, ymax] or, for 3D positions,
+            [xmin, ymin, zmin, xmax, ymax, zmax]. Mixed dimensions use XY bounds.
         """
         if isinstance(obj, Geometry):
             self._data = obj._data.copy()
@@ -211,30 +237,22 @@ class Geometry:
 
     @property
     def bbox(self):
-        if self._data.get("bbox"): return self._data["bbox"]
-        else:
-            if self.type == "Null":
-                raise Exception("Null geometries do not have bbox")
-            elif self.type == "Point":
-                x,y = self._data["coordinates"]
-                return [x,y,x,y]
-            elif self.type in ("MultiPoint","LineString"):
-                coordsgen = (point for point in self._data["coordinates"])
-            elif self.type == "MultiLineString":
-                coordsgen = (point for line in self._data["coordinates"] for point in line)
-            elif self.type == "Polygon":
-                coordsgen = (point for point in self._data["coordinates"][0]) # only the first exterior polygon should matter for bbox, not any of the holes
-            elif self.type == "MultiPolygon":
-                coordsgen = (point for polygon in self._data["coordinates"] for point in polygon[0]) # only the first exterior polygon should matter for bbox, not any of the holes
-            firstpoint = next(coordsgen)
-            _xmin = _xmax = firstpoint[0]
-            _ymin = _ymax = firstpoint[1]
-            for _x,_y in coordsgen:
-                if _x < _xmin: _xmin = _x
-                elif _x > _xmax: _xmax = _x
-                if _y < _ymin: _ymin = _y
-                elif _y > _ymax: _ymax = _y
-            return _xmin,_ymin,_xmax,_ymax
+        if self._data.get("bbox"):
+            return self._data["bbox"]
+        if self.type == "Null":
+            raise Exception("Null geometries do not have bbox")
+
+        coords = self.coordinates
+        if self.type == "Point":
+            return list(_combine_bounds([(coords, coords)]))
+        elif self.type in ("MultiPoint", "LineString"):
+            positions = coords
+        elif self.type in ("MultiLineString", "Polygon"):
+            # Interior rings can contain the highest or lowest elevation.
+            positions = (point for line in coords for point in line)
+        elif self.type == "MultiPolygon":
+            positions = (point for polygon in coords for ring in polygon for point in ring)
+        return _combine_bounds((point, point) for point in positions)
     
     @property
     def coordinates(self):
@@ -306,7 +324,7 @@ class Geometry:
 
         # then validate coordinate structures
         if self.type == "Point":
-            if not len(coords) == 2: raise Exception("Point must be one coordinate pair")
+            if len(coords) not in (2, 3): raise Exception("Point must have two or three coordinates")
         elif self.type in ("MultiPoint","LineString"):
             if not len(coords) > 1: raise Exception("MultiPoint and LineString must have more than one coordinates")
         elif self.type == "MultiLineString":
@@ -654,14 +672,22 @@ class GeojsonFile:
         """
         Recalculates the bbox region attribute for the entire file.
         Useful after adding and/or removing features.
+        Mixed 2D and 3D geometries use their shared XY bounds.
 
         No need to use this method just for saving, because saving
         automatically updates the bbox.
         """
 
-        xmins, ymins, xmaxs, ymaxs = zip(*(feat.geometry.bbox for feat in self if feat.geometry.type != "Null"))
-        bbox = [min(xmins), min(ymins), max(xmaxs), max(ymaxs)] 
-        self._data["bbox"] = bbox
+        def corners():
+            for feature in self:
+                geometry = feature.geometry
+                if geometry.type == "Null":
+                    continue
+                bbox = geometry.bbox
+                dimensions = len(bbox) // 2
+                yield bbox[:dimensions], bbox[dimensions:]
+
+        self._data["bbox"] = list(_combine_bounds(corners()))
 
     def add_unique_id(self):
         """
@@ -685,8 +711,9 @@ class GeojsonFile:
         Calculates and adds a bbox attribute to the geojson entry of all feature geometries, updating any existing ones.
         """
         for feature in self:
-            if feature.geometry.type != "Null":
-                feature.geometry._data["bbox"] = Feature(feature).geometry.bbox
+            geometry = feature.geometry
+            if geometry.type != "Null":
+                geometry._data["bbox"] = geometry.bbox
 
     def save(self, savepath, **kwargs):
         """
