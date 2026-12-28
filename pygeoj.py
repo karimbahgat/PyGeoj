@@ -711,8 +711,9 @@ class GeojsonFile:
         Calculates and adds a bbox attribute to the geojson entry of all feature geometries, updating any existing ones.
         """
         for feature in self:
-            if feature.geometry.type != "Null":
-                feature.geometry._data["bbox"] = Feature(feature).geometry.bbox
+            geometry = feature.geometry
+            if geometry.type != "Null":
+                geometry._data["bbox"] = geometry.bbox
 
     def save(self, savepath, **kwargs):
         """

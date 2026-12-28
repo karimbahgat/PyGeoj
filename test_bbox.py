@@ -13,6 +13,16 @@ class BoundingBoxTests(unittest.TestCase):
         self.assertEqual(collection.bbox, [21, 3, 120, 44, 22, 400])
         self.assertEqual(collection[0].geometry.bbox, (21, 3, 120, 44, 22, 400))
 
+    def test_add_all_bboxes_without_properties(self):
+        collection = pygeoj.new()
+        collection.add_feature(geometry={"type": "Point", "coordinates": [2, 7, -8]})
+        collection.add_feature(geometry=None)
+        collection.add_all_bboxes()
+        self.assertEqual(collection[0].geometry.__geo_interface__["bbox"],
+                         [2, 7, -8, 2, 7, -8])
+        self.assertIsNone(collection[0].properties)
+        self.assertIsNone(collection[1].geometry.__geo_interface__)
+
     def test_point_round_trip(self):
         collection = pygeoj.new()
         collection.add_feature(geometry={"type": "Point", "coordinates": [3, 2, -4]})
